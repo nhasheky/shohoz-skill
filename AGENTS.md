@@ -125,7 +125,35 @@ BlogPost, Order, Coupon, Enrollment, ProgressItem, ExamAttempt, Review,
 BlockedContact, CheckoutDraft, SiteSetting, PageContent, ContactMessage,
 MarketingPixel.
 
-**Hosting status (2026-10-22 — READ THIS FIRST)**
+**Hosting status (2026-12-08 — READ THIS FIRST)**
+- **Symptom**: site loaded (Vercel 200) but every API call was 503/"unreachable"; `passenger.log` (8 MB) was a
+  crash loop of `[Error: PANIC: timer has gone away]` inside `PrismaService.onModuleInit`.
+- **Root cause**: the account's **LVE nproc limit is 100** and usage had climbed to **75** (2 stale Passenger
+  `lsnode` workers × 28 threads + the PM2 God Daemon + the `*/5 pm2 resurrect` cron). Prisma's Rust engine could
+  no longer spawn tokio threads → that exact panic (confirmed by the Prisma maintainers: "the OS is unable to spawn
+  worker threads for the tokio runtime"). It is **not** a DB problem — the DB was healthy the whole time.
+  Check limits any time with `cpanel.shohozskill.com.bd:2083/execute/ResourceUsage/get_usages` (`lvenproc`).
+- **Fix applied**: killed the stale `lsnode` workers + PM2 daemon, **removed the `*/5 pm2 resurrect` cron for
+  good** (API2 `Cron::remove_line&linekey=<key>`), touched `tmp/restart.txt` → nproc 31/100, API back to 200.
+- **DB moved**: the userland `~/pg` install (and its watchdog/backup crons) is **gone**; the account now uses
+  Hostneko's **system PostgreSQL** (uid 26 `postgres`, `127.0.0.1:5432`, SCRAM-SHA-256), data intact
+  (User 5, Course 4, Book 2, Exam 1, BlogPost 1, PageContent 2, NewsletterSubscriber 2). `.env` (Oct 14) still works
+  unchanged. `sslmode=disable` still keeps Prisma from hanging.
+- **New crons** (only two): `*/3 shz_health.php` watchdog (touches `tmp/restart.txt` + logs to `~/health.log` when
+  `/api/health` isn't 200) and `30 20` nightly `~/pgbackup.sh` → `~/backups/db-YYYYMMDD-HHMM.dump.gz` (keeps 8,
+  uses `~/.pgpass` mode 600, log `~/backups/pgbackup.log`). Verified working 2026-12-08.
+- **Shell is gone again**: `shell_exec/exec/proc_open/popen` are all in `disable_functions`, so `shz_runner.php` is
+  dead. Working channels: **cPanel API token over `cpanel.shohozskill.com.bd:2083`** (`shohozskill.com.bd:2083` no
+  longer answers) and three key-protected PHP endpoints in `public_html` (upload them with
+  `Fileman/upload_files` + `overwrite=1`; reach them at `https://141.95.34.163/<file>` with
+  `Host: shohozskill.com.bd` and header `X-Runner-Key`):
+  - `shzd.php?a=diag|limits|deep|scanlog|novel|restart|kill&pid=|purge|mkpgpass|read&p=&n=`
+  - `shzpg.php?a=overview|tables|counts=q|counts|settings|log` — a **full PostgreSQL client written in PHP**
+    (SCRAM-SHA-256 handshake), reads `DATABASE_URL` from `.env`; use `?a=q&q=<SQL>` for ad-hoc SQL.
+  - `shz_health.php` — the watchdog itself.
+  Problem endpoints can be deleted with API2 `Fileman::fileop&op=unlink&sourcefiles=<full path>`.
+
+**Hosting status (2026-10-22 — superseded by 2026-12-08 above, kept for history)**
 - **Hostneko ran a full cPanel restore on 2026-10-21 ~18:25** → Postgres server gone, DNS zone reset again, PM2 back.
   Details + recovery in `AGENTS.local.md` (2026-10-22 section).
 - **API is LIVE** on a **userland PostgreSQL 16.14** at `/home/shohozsk1/pg` (data restored from
